@@ -237,11 +237,6 @@ async def handle_ready(request: Request) -> Response:
 async def handle_status(request: Request) -> Response:
     engine = get_engine()
     profile: ClientProfile = request.state.profile
-    index_json_arg = request.query_params.get("index_json")
-    mismatch_error = _check_index_json_compatibility(engine, index_json_arg)
-    if mismatch_error:
-        return JSONResponse({"error": mismatch_error}, status_code=400)
-
     try:
         payload = engine.get_status_payload(profile=profile)
         return JSONResponse(payload)
@@ -252,11 +247,6 @@ async def handle_status(request: Request) -> Response:
 async def handle_sources(request: Request) -> Response:
     engine = get_engine()
     profile: ClientProfile = request.state.profile
-    index_json_arg = request.query_params.get("index_json")
-    mismatch_error = _check_index_json_compatibility(engine, index_json_arg)
-    if mismatch_error:
-        return JSONResponse({"error": mismatch_error}, status_code=400)
-
     try:
         sources = engine.get_sources_stats(profile=profile)
         return JSONResponse(sources)
@@ -275,11 +265,6 @@ async def handle_search(request: Request) -> Response:
     query = body.get("query")
     if not query:
         return JSONResponse({"error": "Field 'query' is required."}, status_code=400)
-
-    index_json_arg = body.get("index_json")
-    mismatch_error = _check_index_json_compatibility(engine, index_json_arg)
-    if mismatch_error:
-        return JSONResponse({"error": mismatch_error}, status_code=400)
 
     sources = body.get("source") or body.get("sources")
     limit = body.get("limit", 5)

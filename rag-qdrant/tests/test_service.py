@@ -207,10 +207,9 @@ class ServiceApiTests(unittest.TestCase):
         other = engine.index_json.parent / "other" / engine.index_json.name
         self.assertIsNotNone(_check_index_json_compatibility(engine, str(other)))
 
-    def test_incompatible_index_json_rejected(self):
+    def test_status_uses_service_state_without_client_index_validation(self):
         resp = self.client.get(
             "/v1/status?index_json=arbitrary_unauthorized.json",
             headers=self.headers,
         )
-        self.assertEqual(resp.status_code, 400)
-        self.assertIn("does not match the service canonical", resp.json()["error"])
+        self.assertEqual(resp.status_code, 200)

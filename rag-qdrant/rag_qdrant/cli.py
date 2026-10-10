@@ -39,13 +39,13 @@ PURPOSE
 REQUIREMENTS
   - Qdrant must be running at http://127.0.0.1:6333.
   - The service starts automatically on demand for the first command.
-  - --index-json is required for every command except --help.
+  - --index-json is required only for indexing; reads use service configuration.
 
 USAGE
   rag_qdrant PATH --source NAME --index-json FILE [OPTIONS]
-  rag_qdrant --status --index-json FILE [--json]
-  rag_qdrant --list-sources --index-json FILE [--json]
-  rag_qdrant search QUERY --index-json FILE [--source TAGS] [--limit N] --json
+  rag_qdrant --status [--json]
+  rag_qdrant --list-sources [--json]
+  rag_qdrant search QUERY [--source TAGS] [--limit N] --json
 
 SERVICE MANAGEMENT
   rag_qdrant service start    Start the background service
@@ -234,9 +234,6 @@ def main_search(argv: List[str]) -> int:
     if not args.json:
         print_json({"error": "The search command requires --json."})
         return 1
-    if not args.index_json:
-        print_json({"error": "The --index-json option is required and must name the JSON index file."})
-        return 1
     if args.limit < 1:
         print_json({"error": "--limit must be at least 1."})
         return 1
@@ -247,7 +244,6 @@ def main_search(argv: List[str]) -> int:
             query=args.query,
             sources=args.source,
             limit=args.limit,
-            index_json=args.index_json,
         )
     except ServiceError as error:
         print_json({"error": str(error)})
@@ -287,7 +283,7 @@ def main() -> int:
         print_json({"error": "--json is supported only with --status, --list-sources, or search."})
         return 1
 
-    if not args.index_json:
+    if not (args.list_sources or args.status) and not args.index_json:
         error = "The --index-json option is required and must name the JSON index file."
         if args.json:
             print_json({"error": error})
@@ -318,7 +314,7 @@ def main() -> int:
 
     if args.list_sources:
         try:
-            sources = client.get_sources(index_json=index_json_str)
+            sources = client.get_sources()
         except Exception as error:
             if args.json:
                 print_json({"error": str(error)})
@@ -334,8 +330,8 @@ def main() -> int:
 
     if args.status:
         try:
-            status_payload = client.get_status(index_json=index_json_str)
-            sources = client.get_sources(index_json=index_json_str)
+            status_payload = client.get_status()
+            sources = client.get_sources()
         except Exception as error:
             if args.json:
                 print_json({"error": str(error)})
@@ -468,8 +464,8 @@ def main() -> int:
         sys.stdout.flush()
 
         try:
-            status_payload = client.get_status(index_json=index_json_str)
-            sources = client.get_sources(index_json=index_json_str)
+            status_payload = client.get_status()
+            sources = client.get_sources()
             show_status(status_payload, sources)
         except Exception:
             pass

@@ -126,26 +126,17 @@ class RagServiceClient:
             f"Check logs or start manually with 'python -m rag_qdrant.service'."
         )
 
-    def get_status(self, index_json: Optional[str] = None) -> Dict[str, Any]:
-        params = {}
-        if index_json:
-            params["index_json"] = str(index_json)
-        query_str = f"?{urllib.parse.urlencode(params)}" if params else ""
-        return self._get(f"/v1/status{query_str}")
+    def get_status(self) -> Dict[str, Any]:
+        return self._get("/v1/status")
 
-    def get_sources(self, index_json: Optional[str] = None) -> List[Dict[str, Any]]:
-        params = {}
-        if index_json:
-            params["index_json"] = str(index_json)
-        query_str = f"?{urllib.parse.urlencode(params)}" if params else ""
-        return self._get(f"/v1/sources{query_str}")
+    def get_sources(self) -> List[Dict[str, Any]]:
+        return self._get("/v1/sources")
 
     def search(
         self,
         query: str,
         sources: Optional[str] = None,
         limit: int = 5,
-        index_json: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         body: Dict[str, Any] = {
             "query": query,
@@ -153,8 +144,6 @@ class RagServiceClient:
         }
         if sources:
             body["sources"] = sources
-        if index_json:
-            body["index_json"] = str(index_json)
         return self._post("/v1/search", body)
 
     def index_directory_stream(

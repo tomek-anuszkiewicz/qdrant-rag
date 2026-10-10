@@ -3,6 +3,7 @@
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch, MagicMock
 from pathlib import Path
 
 
@@ -132,13 +133,42 @@ class CacheContractTests(unittest.TestCase):
 
 
 class CommandContractTests(unittest.TestCase):
+    def test_search_runs_without_index_state(self):
+        from rag_qdrant import cli
+
+        client = MagicMock()
+        client.search.return_value = []
+        with patch.object(cli, "get_client", return_value=client), patch.object(cli, "print_json"):
+            self.assertEqual(cli.main_search(["Copper timing", "--source", "project-a", "--json"]), 0)
+        client.search.assert_called_once_with(query="Copper timing", sources="project-a", limit=5)
+
+    def test_legacy_search_index_path_is_not_forwarded(self):
+        from rag_qdrant import cli
+
+        client = MagicMock()
+        client.search.return_value = []
+        with patch.object(cli, "get_client", return_value=client), patch.object(cli, "print_json"):
+            self.assertEqual(cli.main_search(["Copper timing", "--index-json", "old-index.json", "--json"]), 0)
+        client.search.assert_called_once_with(query="Copper timing", sources=None, limit=5)
+
+    def test_status_and_sources_run_without_index_state(self):
+        from rag_qdrant import cli
+
+        for selector in ["--status", "--list-sources"]:
+            with self.subTest(selector=selector):
+                client = MagicMock()
+                with patch.object(cli, "get_client", return_value=client), patch.object(cli, "print_json"), patch.object(sys, "argv", ["rag_qdrant", selector, "--json"]):
+                    self.assertEqual(cli.main(), 0)
+                client.get_sources.assert_called_once_with()
+                if selector == "--status":
+                    client.get_status.assert_called_once_with()
+
     def test_search_command_accepts_machine_readable_source_filter(self):
         args = create_search_parser().parse_args(
-            ["Copper timing", "--source", "project-a,project-b", "--index-json", "rag-index.json", "--limit", "3", "--json"]
+            ["Copper timing", "--source", "project-a,project-b", "--limit", "3", "--json"]
         )
 
         self.assertEqual(args.query, "Copper timing")
         self.assertEqual(args.source, "project-a,project-b")
-        self.assertEqual(args.index_json, "rag-index.json")
         self.assertEqual(args.limit, 3)
         self.assertTrue(args.json)

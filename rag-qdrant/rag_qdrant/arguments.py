@@ -12,7 +12,7 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--index-json",
         default=None,
-        help="Required JSON file holding the incremental index state",
+        help="Required for indexing: JSON incremental state file",
     )
     parser.add_argument("-l", "--list-sources", action="store_true", help="List all indexed sources")
     parser.add_argument("--status", action="store_true", help="Show database connection and status")
@@ -26,11 +26,7 @@ def create_search_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rag_qdrant search")
     parser.add_argument("query", help="Semantic query text")
     parser.add_argument("-s", "--source", default=None, help="Optional source tag or comma-separated source tags")
-    parser.add_argument(
-        "--index-json",
-        default=None,
-        help="Required JSON file holding the incremental index state",
-    )
+    parser.add_argument("--index-json", default=None, help="Legacy read argument; ignored in favor of service configuration")
     parser.add_argument("--limit", type=int, default=5, help="Maximum result count")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     return parser

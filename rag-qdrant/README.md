@@ -9,7 +9,8 @@ Since version 2.0, the architecture uses **one persistent background process** t
 ## Main features
 
 - **Fast search**: CLI response time dropped from ~2.1 s to ~0.15–0.20 s.
-- **Full backward compatibility**: Existing commands, flags (`--status`, `--list-sources`, `search`, `--json`, `--index-json`), and the `rag_qdrant.bat` and `rag_qdrant.ps1` launchers continue to work the same way.
+- **Service-owned read configuration**: `search`, `--status`, and `--list-sources` do not require an index-state path. Indexing still requires `--source` and `--index-json`; the `rag_qdrant.bat` and `rag_qdrant.ps1` launchers remain supported.
+  Existing read commands may still supply `--index-json`, but it is ignored; the service owns the read configuration.
 - **Autostart on demand**: If the background service is not running, the CLI starts it, waits until it is ready, and then sends the request.
 - **Two interfaces**: Local REST API and an MCP server (Streamable HTTP / SSE) on the shared `127.0.0.1:6335` port.
 - **Security**: The service and Qdrant listen only on loopback (`127.0.0.1`), validate `Host` and `Origin` headers against DNS rebinding, and require a token for data access.
@@ -71,7 +72,7 @@ Run the CLI through `bin\rag_qdrant.ps1` or `bin\rag_qdrant.bat`, or as a Python
 ### 1. Semantic search
 
 ```powershell
-rag_qdrant search "example query" --source project-a --limit 5 --index-json ..\rag_index.json --json
+rag_qdrant search "example query" --source project-a --limit 5 --json
 ```
 
 | Parameter | Description |
@@ -79,17 +80,17 @@ rag_qdrant search "example query" --source project-a --limit 5 --index-json ..\r
 | `QUERY` | Natural-language query text |
 | `-s TAGS`, `--source TAGS` | Optional source tag or comma-separated tags (for example, `project-a,project-b`) |
 | `--limit N` | Maximum result count (default 5, minimum 1, maximum 50) |
-| `--index-json FILE` | Required JSON index state file |
+| `--index-json FILE` | Legacy search argument, ignored; indexing still requires it |
 | `--json` | Required. Returns an array of objects with `score`, `source`, `file_path`, `relative_path`, `header`, `content`, and `images` fields. |
 
 ### 2. Collection and source status
 
 ```powershell
 # Database and collection status
-rag_qdrant --status --index-json ..\rag_index.json [--json]
+rag_qdrant --status [--json]
 
 # List indexed sources
-rag_qdrant --list-sources --index-json ..\rag_index.json [--json]
+rag_qdrant --list-sources [--json]
 ```
 
 ### 3. Indexing a directory
