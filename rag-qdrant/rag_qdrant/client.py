@@ -15,6 +15,7 @@ from .config import (
     ADMIN_TOKEN,
     PACKAGE_ROOT,
     SERVICE_HOST,
+    SERVICE_MODE,
     SERVICE_PID_FILE,
     SERVICE_PORT,
     SERVICE_URL,
@@ -80,19 +81,48 @@ class RagServiceClient:
             return False
         return False
 
+    def _compose(self, *args):
+        command = ["docker", "compose", "--project-name", "qdrant", "--file", "docker-compose.yml", *args]
+        environment = {**os.environ, "COMPOSE_REMOVE_ORPHANS": "false"}
+        try:
+            completed = subprocess.run(command, cwd=PACKAGE_ROOT.parent,
+                                       env=environment, timeout=180, capture_output=True)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ServiceUnavailableError("Could not run the RAG Compose lifecycle command.") from error
+        if completed.returncode:
+            raise ServiceUnavailableError("RAG Compose failed. Check the service configuration and logs.")
+
     def ensure_service_running(
         self,
         max_wait_seconds: float = 25.0,
         notify_cb: Optional[Callable[[str], None]] = None,
+        *, explicit: bool = False,
     ) -> bool:
         """Ensure background service is running; starts it on-demand if absent."""
         if self.is_ready():
             return True
 
-        if notify_cb:
-            notify_cb("Starting background rag_qdrant service...")
+        if SERVICE_MODE == "compose":
+            if not explicit:
+                raise ServiceUnavailableError("The Compose-managed RAG service is offline. Run rag_qdrant service start.")
+            self._compose("up", "-d", "--no-deps", "rag")
+        else:
+            if notify_cb:
+                notify_cb("Starting background rag_qdrant service...")
+            self._start_host_service()
 
-        # Spawn detached background process
+        deadline = time.monotonic() + max_wait_seconds
+        while time.monotonic() < deadline:
+            if self.is_ready():
+                if notify_cb:
+                    notify_cb("Service ready.")
+                return True
+            time.sleep(0.3)
+
+        raise ServiceUnavailableError(f"rag_qdrant did not become ready within {max_wait_seconds}s.")
+
+    def _start_host_service(self):
+        # Spawn the standalone background process.
         flags = 0
         if sys.platform == "win32":
             detached_process = 0x00000008
@@ -113,18 +143,6 @@ class RagServiceClient:
             stderr=subprocess.DEVNULL,
         )
 
-        start_time = time.time()
-        while time.time() - start_time < max_wait_seconds:
-            if self.is_ready():
-                if notify_cb:
-                    notify_cb("Service ready.")
-                return True
-            time.sleep(0.3)
-
-        raise ServiceUnavailableError(
-            f"rag_qdrant service failed to start or become ready within {max_wait_seconds}s. "
-            f"Check logs or start manually with 'python -m rag_qdrant.service'."
-        )
 
     def get_status(self) -> Dict[str, Any]:
         return self._get("/v1/status")
@@ -149,12 +167,14 @@ class RagServiceClient:
     def index_directory_stream(
         self,
         directory: Union[str, Path],
+        repo_root: Union[str, Path],
         source: str,
         index_json: Optional[Union[str, Path]] = None,
     ) -> Iterator[Dict[str, Any]]:
         """Stream real-time progress events from the indexing service."""
         body: Dict[str, Any] = {
             "path": str(directory),
+            "repo_root": str(repo_root),
             "source": str(source),
             "stream": True,
         }
@@ -192,6 +212,11 @@ class RagServiceClient:
             raise ServiceUnavailableError(f"Could not connect to service: {error}") from error
 
     def stop_service(self) -> Dict[str, Any]:
+        if SERVICE_MODE == "compose":
+            if not ADMIN_TOKEN or self.token != ADMIN_TOKEN:
+                raise ServiceError("Stopping the Compose-managed service requires administrator credentials.")
+            self._compose("stop", "rag")
+            return {"status": "stopped"}
         return self._post("/v1/service/stop", {})
 
     def _get(self, path: str) -> Any:

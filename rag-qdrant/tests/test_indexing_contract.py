@@ -1,5 +1,7 @@
 """Regression tests for the public RAG indexing interface."""
 
+import io
+import json
 import sys
 import tempfile
 import unittest
@@ -28,13 +30,20 @@ class CliContractTests(unittest.TestCase):
 
     def test_index_json_is_required_for_indexing(self):
         args = create_parser().parse_args(
-            [".", "--source", "project-a", "--index-json", "rag-index.json"]
+            [".", "--repo-root", ".", "--source", "project-a", "--index-json", "rag-index.json"]
         )
 
         self.assertEqual(args.path, ".")
         self.assertEqual(args.source, "project-a")
         self.assertEqual(args.index_json, "rag-index.json")
+        self.assertEqual(args.repo_root, ".")
         self.assertIsNone(validate_indexing_arguments(args))
+
+    def test_indexing_without_repository_root_is_rejected(self):
+        args = create_parser().parse_args(
+            [".", "--source", "project-a", "--index-json", "rag-index.json"]
+        )
+        self.assertIn("--repo-root", validate_indexing_arguments(args))
 
     def test_indexing_without_index_json_is_rejected(self):
         args = create_parser().parse_args([".", "--source", "project-a"])
@@ -101,7 +110,7 @@ class LauncherContractTests(unittest.TestCase):
     def test_cli_help_uses_the_rag_qdrant_command_name(self):
         cli_source = (PACKAGE_ROOT / "rag_qdrant" / "cli.py").read_text(encoding="utf-8")
 
-        self.assertIn("rag_qdrant PATH --source NAME --index-json FILE [OPTIONS]", cli_source)
+        self.assertIn("rag_qdrant PATH --repo-root ROOT --source NAME --index-json FILE [OPTIONS]", cli_source)
 
 
 class CacheContractTests(unittest.TestCase):
@@ -133,6 +142,37 @@ class CacheContractTests(unittest.TestCase):
 
 
 class CommandContractTests(unittest.TestCase):
+    def test_cli_passes_absolute_repository_and_scan_paths(self):
+        from rag_qdrant import cli
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            scan = repo / "docs"
+            scan.mkdir()
+            client = MagicMock()
+            client.index_directory_stream.return_value = [{"type": "complete", "stats": {"indexed": 1}}]
+            command = ["rag_qdrant", str(scan), "--repo-root", str(repo), "--source", "amiga", "--index-json", "index.json"]
+            with patch.object(cli, "get_client", return_value=client), patch.object(cli, "show_status"), patch.object(sys, "argv", command), patch("sys.stdout", io.StringIO()):
+                self.assertEqual(cli.main(), 0)
+            client.index_directory_stream.assert_called_once_with(
+                directory=scan, repo_root=repo, source="amiga", index_json="index.json"
+            )
+
+    def test_http_client_sends_repository_root(self):
+        from rag_qdrant.client import RagServiceClient
+
+        response = MagicMock()
+        response.__enter__.return_value = [b'{"type":"complete","stats":{}}\n']
+        with patch("urllib.request.urlopen", return_value=response) as send:
+            events = list(RagServiceClient().index_directory_stream(
+                directory="/repo/docs", repo_root="/repo", source="amiga", index_json="/index.json"
+            ))
+        self.assertEqual(events[0]["type"], "complete")
+        self.assertEqual(json.loads(send.call_args.args[0].data), {
+            "path": "/repo/docs", "repo_root": "/repo", "source": "amiga",
+            "stream": True, "index_json": "/index.json",
+        })
+
     def test_search_runs_without_index_state(self):
         from rag_qdrant import cli
 

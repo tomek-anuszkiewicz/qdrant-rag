@@ -19,7 +19,7 @@ MCP client ── Streamable HTTP ┘       │
 - **Two interfaces**:
   1. Local HTTP/JSON REST API for the thin `rag_qdrant` CLI client.
   2. MCP server (Streamable HTTP / SSE) at `/mcp` for AI agents.
-- **Thin CLI client**: Does not load the model or heavy libraries for every request. Search response time dropped from ~2.1 s to ~0.15–0.20 s. The client starts the background service on demand if needed.
+- **Thin CLI client**: Does not load the model or heavy libraries for every request. Search response time dropped from ~2.1 s to ~0.15–0.20 s. The client can start a standalone service on demand. Compose mode uses explicit service startup.
 
 ---
 
@@ -69,8 +69,8 @@ Add one object per client to `RAG_CLIENT_PROFILES_JSON`. Each object has only a 
 Run these commands from the project root:
 
 ```powershell
-# Start the container in the background
-docker compose up -d
+# Start the database in the background
+docker compose up -d qdrant
 
 # View container logs
 docker compose logs -f
@@ -78,15 +78,58 @@ docker compose logs -f
 # Check readiness
 curl http://127.0.0.1:6333/readyz
 
-# Stop the container
-docker compose down
+# Stop the database and retain its network and storage
+docker compose stop qdrant
 ```
 
 ---
 
+### Compose-managed RAG service
+
+The optional `rag` service runs as `rag-qdrant` in the `qdrant` Compose project
+alongside the database. It exposes the shared HTTP and MCP endpoint on loopback
+port `6335`. Supply credentials in the private local configuration. The build
+context excludes configuration, tokens, source repositories and data.
+
+For Compose mode, configure these values in the Compose project's local settings.
+
+- `RAG_SERVICE_MODE=compose` selects Compose lifecycle behavior for the host CLI.
+- `RAG_HOST_AMIGA_ROOT` and `RAG_HOST_DEVNOTES_ROOT` are the absolute authorized
+  source roots. Both container mounts are read-only. Indexing requests identify the
+  matching host root and a contained scan directory with the existing CLI flags.
+- `RAG_STATE_DIRECTORY` is a dedicated existing writable directory, and
+  `RAG_INDEX_FILENAME` names the canonical file inside it. Copy the existing state
+  byte for byte into this directory before cutover. Keep
+  `RAG_CANONICAL_INDEX_JSON` set to the absolute path clients currently use for the
+  canonical index. The service maps that one host path to the live writable state
+  file in `RAG_STATE_DIRECTORY`. Retain the previous bytes for rollback.
+- `RAG_ADMIN_TOKEN`, `RAG_CLIENT_PROFILES_JSON`, `QDRANT_API_KEY`, the collection,
+  and the embedding model/dimension keep their current values. The Compose volume
+  persists the container's model cache across recreation.
+
+Verify the database is ready and free the RAG port before replacing an existing
+listener. Start or stop the RAG service alone with the commands below. For an
+isolated Compose project, set `RAG_CONTAINER_NAME` to a distinct container name
+and override the other resources that need isolation.
+
+```powershell
+$env:COMPOSE_REMOVE_ORPHANS = 'false'
+docker compose -p qdrant -f docker-compose.yml up --build -d --no-deps rag
+rag_qdrant service status
+rag_qdrant service stop
+```
+
+Search, status and indexing requests reuse the running service. In Compose mode they
+report an offline service rather than launching a competing host process.
+`rag_qdrant service start` starts the Compose service explicitly and
+`rag_qdrant service stop` requires administrator credentials.
+`rag_qdrant service mode` prints the configured lifecycle owner without
+connecting or starting a process. Keep the database
+volume and old state available during the switch. Indexing remains an explicit job.
+
 ## 5. Managing the RAG service
 
-The service starts **automatically on demand** on the first `rag_qdrant` call. You can also manage it directly:
+Standalone mode starts on demand. In Compose mode, start the service explicitly and use the same status and stop commands:
 
 ```powershell
 # Service status
@@ -109,8 +152,8 @@ The service exposes an MCP server at:
 ### MCP tools:
 - `search(query: str, sources: Optional[str] = None, limit: int = 5)`: Semantic documentation search within the profile's permissions.
 - `status()`: Database status, the `projects_docs` collection, and vector count.
-- `list_sources()`: Indexed sources and their file and chunk counts.
-- `index(path: str, source: str)`: Incremental directory indexing (requires write permission).
+- `list_sources()`: Actual sources, unique file counts, and point counts read from Qdrant.
+- `index(path: str, repo_root: str, source: str)`: Incremental directory indexing with an absolute scan directory and repository root (requires write permission). Document identity is relative to `repo_root`; see the [indexing contract](rag-qdrant/README.md#3-indexing-a-directory).
 
 ### Configuration in `mcp_config.json`:
 

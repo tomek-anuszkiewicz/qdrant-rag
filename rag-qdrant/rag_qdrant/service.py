@@ -27,10 +27,14 @@ from .config import (
     MAX_SEARCH_LIMIT,
     SCORE_THRESHOLD,
     SERVICE_HOST,
+    SERVICE_IN_CONTAINER,
+    SERVICE_MODE,
     SERVICE_PID_FILE,
     SERVICE_PORT,
 )
 from .core import ConcurrencyError, DimensionMismatchError, RagEngine
+from .mounted_paths import mapped_index_paths, matches_host_index_path
+from .paths import resolve_index_paths
 from .security import (
     ClientProfile,
     get_profile_by_token,
@@ -122,9 +126,16 @@ def list_sources() -> str:
         return json.dumps({"error": f"Failed to list sources: {e}"}, ensure_ascii=False)
 
 
+def service_index_paths(repository, scan, source):
+    if SERVICE_IN_CONTAINER:
+        return resolve_index_paths(*mapped_index_paths(repository, scan, source))
+    return resolve_index_paths(Path(repository), Path(scan))
+
+
 @mcp.tool()
 def index(
     path: str,
+    repo_root: str,
     source: str,
 ) -> str:
     """Incrementally index Markdown documentation below a directory.
@@ -139,10 +150,11 @@ def index(
             ensure_ascii=False,
         )
 
-    target_dir = Path(path).resolve()
     try:
+        repository, target_dir = service_index_paths(repo_root, path, source)
         stats = engine.index_directory(
             directory=target_dir,
+            repo_root=repository,
             source_name=source,
             profile=profile,
         )
@@ -204,10 +216,15 @@ def _check_index_json_compatibility(engine: RagEngine, requested_path: Optional[
     """Verify that requested --index-json is compatible with service canonical index file."""
     if not requested_path:
         return None
-    req = Path(requested_path).expanduser().resolve()
     canonical = engine.index_json.resolve()
-
-    if req == canonical:
+    if SERVICE_IN_CONTAINER:
+        try:
+            matches = matches_host_index_path(requested_path)
+        except (TypeError, ValueError):
+            matches = False
+    else:
+        matches = Path(requested_path).expanduser().resolve() == canonical
+    if matches:
         return None
 
     return (
@@ -305,10 +322,11 @@ async def handle_index(request: Request) -> Response:
         return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
 
     path_str = body.get("path")
+    repo_root_str = body.get("repo_root")
     source = body.get("source")
-    if not path_str or not source:
+    if not all(isinstance(value, str) and value.strip() for value in (path_str, repo_root_str, source)):
         return JSONResponse(
-            {"error": "Both 'path' and 'source' are required for indexing."},
+            {"error": "Fields 'path', 'repo_root', and 'source' are required for indexing."},
             status_code=400,
         )
 
@@ -317,13 +335,17 @@ async def handle_index(request: Request) -> Response:
     if mismatch_error:
         return JSONResponse({"error": mismatch_error}, status_code=400)
 
-    target_dir = Path(path_str).resolve()
+    try:
+        repository, target_dir = service_index_paths(repo_root_str, path_str, source)
+    except ValueError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
     stream = body.get("stream", False) or request.query_params.get("stream") == "true"
 
     if not stream:
         try:
             stats = engine.index_directory(
                 directory=target_dir,
+                repo_root=repository,
                 source_name=source,
                 profile=profile,
             )
@@ -334,6 +356,8 @@ async def handle_index(request: Request) -> Response:
             return JSONResponse({"error": str(e)}, status_code=403)
         except DimensionMismatchError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
         except Exception as e:
             return JSONResponse({"error": str(e)}, status_code=500)
 
@@ -366,6 +390,7 @@ async def handle_index(request: Request) -> Response:
             try:
                 stats = engine.index_directory(
                     directory=target_dir,
+                    repo_root=repository,
                     source_name=source,
                     profile=profile,
                     progress_cb=progress_cb,
@@ -395,6 +420,8 @@ async def handle_index(request: Request) -> Response:
 
 
 async def handle_stop(request: Request) -> Response:
+    if SERVICE_IN_CONTAINER:
+        return JSONResponse({"error": "Compose manages the service lifecycle."}, status_code=409)
     profile: ClientProfile = request.state.profile
     if profile.name != "admin":
         return JSONResponse({"error": "Only admin profile can stop the service."}, status_code=403)
@@ -445,12 +472,14 @@ def remove_pid_file():
 
 def run_service():
     """Entrypoint to run the service process."""
+    if SERVICE_MODE == "compose" and not SERVICE_IN_CONTAINER:
+        raise RuntimeError("Start the RAG service through Docker Compose.")
     write_pid_file()
     try:
         app = create_app()
         uvicorn.run(
             app,
-            host=SERVICE_HOST,
+            host="0.0.0.0" if SERVICE_IN_CONTAINER else SERVICE_HOST,
             port=SERVICE_PORT,
             log_level="info",
             access_log=False,

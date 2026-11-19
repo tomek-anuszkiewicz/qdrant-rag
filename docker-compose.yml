@@ -1,3 +1,5 @@
+name: qdrant
+
 services:
   qdrant:
     image: qdrant/qdrant:latest
@@ -15,3 +17,55 @@ services:
         limits:
           memory: 2G
 
+  rag:
+    container_name: "${RAG_CONTAINER_NAME:-rag-qdrant}"
+    image: "${COMPOSE_PROJECT_NAME}-rag"
+    profiles: [rag]
+    build:
+      context: .
+      dockerfile: rag-qdrant/Dockerfile
+    restart: unless-stopped
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-projects_docs}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-base-en-v1.5}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-768}
+      RAG_ADMIN_TOKEN: ${RAG_ADMIN_TOKEN:-}
+      RAG_CLIENT_PROFILES_JSON: ${RAG_CLIENT_PROFILES_JSON:-}
+      RAG_SERVICE_MODE: compose
+      RAG_SERVICE_IN_CONTAINER: "1"
+      RAG_SERVICE_PORT: "6335"
+      RAG_SERVICE_PID_FILE: /tmp/rag-service.pid
+      RAG_EMBEDDING_CACHE: /var/cache/rag-embedding
+      RAG_CANONICAL_INDEX_JSON: /var/lib/rag/${RAG_INDEX_FILENAME:-rag_index.json}
+      RAG_HOST_INDEX_JSON: ${RAG_CANONICAL_INDEX_JSON:-}
+      RAG_HOST_AMIGA_ROOT: ${RAG_HOST_AMIGA_ROOT:-}
+      RAG_HOST_DEVNOTES_ROOT: ${RAG_HOST_DEVNOTES_ROOT:-}
+    ports:
+      - "127.0.0.1:${RAG_SERVICE_PORT:-6335}:6335"
+    volumes:
+      - type: bind
+        source: ${RAG_STATE_DIRECTORY:-./rag-state}
+        target: /var/lib/rag
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_HOST_AMIGA_ROOT:-./amiga-source-not-configured}
+        target: /sources/amiga
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RAG_HOST_DEVNOTES_ROOT:-./devnotes-source-not-configured}
+        target: /sources/devnotes
+        read_only: true
+        bind: {create_host_path: false}
+      - rag_embedding_cache:/var/cache/rag-embedding
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:6335/v1/ready', timeout=3).close()"]
+      start_period: 90s
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+volumes:
+  rag_embedding_cache:

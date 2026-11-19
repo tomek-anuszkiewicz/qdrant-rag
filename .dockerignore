@@ -1,0 +1,6 @@
+**
+!rag-qdrant/
+!rag-qdrant/Dockerfile
+!rag-qdrant/requirements.txt
+!rag-qdrant/rag_qdrant/
+!rag-qdrant/rag_qdrant/**/*.py

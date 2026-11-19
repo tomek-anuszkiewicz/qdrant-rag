@@ -1,6 +1,7 @@
 """Tests for the persistent RAG background service, security middleware, and REST/MCP APIs."""
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -18,6 +19,7 @@ from rag_qdrant.security import (
     validate_search_sources,
 )
 from rag_qdrant.service import create_app
+from indexing_fixture import make_engine
 
 
 class SecurityValidationTests(unittest.TestCase):
@@ -139,8 +141,17 @@ class SecurityValidationTests(unittest.TestCase):
 class ServiceApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temporary.cleanup)
+        cls.engine = make_engine(Path(cls.temporary.name).resolve())
+        cls.addClassCleanup(cls.engine.client.close)
+        cls.engine.ensure_collection()
+        engine_patch = patch("rag_qdrant.service._engine", cls.engine)
+        engine_patch.start()
+        cls.addClassCleanup(engine_patch.stop)
         cls.app = create_app()
         cls.client = TestClient(cls.app)
+        cls.addClassCleanup(cls.client.close)
         cls.headers = {
             "Host": "127.0.0.1:6335",
             "Authorization": f"Bearer {ADMIN_TOKEN}",
@@ -199,6 +210,40 @@ class ServiceApiTests(unittest.TestCase):
             json={"limit": 2},
         )
         self.assertEqual(resp.status_code, 400)
+
+    def test_index_requires_repository_root(self):
+        resp = self.client.post("/v1/index", headers=self.headers, json={
+            "path": self.temporary.name, "source": "amiga",
+        })
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("repo_root", resp.json()["error"])
+
+    def test_index_forwards_repository_root_in_both_response_modes(self):
+        repo = Path(self.temporary.name).resolve()
+        scan = repo / "docs"
+        scan.mkdir(exist_ok=True)
+        for stream in [False, True]:
+            with self.subTest(stream=stream), patch.object(self.engine, "index_directory", return_value={"indexed": 1}) as index:
+                resp = self.client.post("/v1/index", headers=self.headers, json={
+                    "path": str(scan), "repo_root": str(repo), "source": "amiga", "stream": stream,
+                })
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(index.call_args.kwargs["repo_root"], repo)
+                self.assertEqual(index.call_args.kwargs["directory"], scan)
+                self.assertEqual(index.call_args.kwargs["source_name"], "amiga")
+                if stream:
+                    self.assertEqual(json.loads(resp.text)["type"], "complete")
+                else:
+                    self.assertEqual(resp.json()["stats"], {"indexed": 1})
+
+    def test_index_rejects_directory_outside_repository_before_indexing(self):
+        repo = Path(self.temporary.name).resolve()
+        with patch.object(self.engine, "index_directory") as index:
+            resp = self.client.post("/v1/index", headers=self.headers, json={
+                "path": str(repo.parent), "repo_root": str(repo), "source": "amiga", "stream": True,
+            })
+            self.assertEqual(resp.status_code, 400)
+            index.assert_not_called()
 
     def test_same_index_filename_in_other_directory_is_rejected(self):
         from rag_qdrant.service import _check_index_json_compatibility, get_engine

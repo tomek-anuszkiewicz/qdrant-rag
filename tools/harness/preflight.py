@@ -13,7 +13,9 @@ FORBIDDEN_TRACKED = re.compile(
     r"(^|/)(?:\.env(?:\..*)?|qdrant_storage|[^/]*_rag_cache\.json|rag_index\.json|[^/]*\.pid|[^/]*\.log)(?:/|$)",
     re.IGNORECASE,
 )
-PORT = re.compile(r'^\s*-\s*["\']?([^\s"\']+:[0-9]+:[0-9]+)["\']?\s*$')
+PORT = re.compile(
+    r'^\s*-\s*["\']?([^\s"\']+:(?:[0-9]+|\$\{[A-Z][A-Z0-9_]*:-[0-9]+\}):[0-9]+)["\']?\s*$'
+)
 POLISH_DIACRITIC = re.compile("[\u0105\u0107\u0119\u0142\u0144\u00f3\u015b\u017a\u017c]", re.IGNORECASE)
 LOCAL_PATH = re.compile(
     r"file:" r"//|(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:Users|AI|Programowanie)[\\/]"

@@ -1,6 +1,20 @@
 """Collection-scoped cache schema for incremental RAG indexing."""
 
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any, Dict, Tuple
+
+
+def validate_source_paths(source_cache: Dict[str, Any]) -> None:
+    """Reject old absolute-path state before indexing can modify the source."""
+    for key in source_cache:
+        path = PurePosixPath(key)
+        if (path.is_absolute() or PureWindowsPath(key).drive or "\\" in key
+                or ".." in path.parts or key != path.as_posix() or key == "."):
+            raise ValueError(
+                "Source index state does not use repository-relative paths. "
+                "Rebuild the collection and matching state as a separate, explicit operation; "
+                "existing data has not been migrated."
+            )
 
 
 def new_cache(collection_name: str) -> Dict[str, Any]:

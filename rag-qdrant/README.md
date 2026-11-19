@@ -9,9 +9,9 @@ Since version 2.0, the architecture uses **one persistent background process** t
 ## Main features
 
 - **Fast search**: CLI response time dropped from ~2.1 s to ~0.15–0.20 s.
-- **Service-owned read configuration**: `search`, `--status`, and `--list-sources` do not require an index-state path. Indexing still requires `--source` and `--index-json`; the `rag_qdrant.bat` and `rag_qdrant.ps1` launchers remain supported.
+- **Service-owned read configuration**: `search`, `--status`, and `--list-sources` do not require an index-state path. Indexing requires `--repo-root`, `--source`, and `--index-json`; the `rag_qdrant.bat` and `rag_qdrant.ps1` launchers remain supported.
   Existing read commands may still supply `--index-json`, but it is ignored; the service owns the read configuration.
-- **Autostart on demand**: If the background service is not running, the CLI starts it, waits until it is ready, and then sends the request.
+- **Standalone autostart on demand**: If the background service is not running, the CLI starts it, waits until it is ready, and then sends the request.
 - **Two interfaces**: Local REST API and an MCP server (Streamable HTTP / SSE) on the shared `127.0.0.1:6335` port.
 - **Security**: The service and Qdrant listen only on loopback (`127.0.0.1`), validate `Host` and `Origin` headers against DNS rebinding, and require a token for data access.
 - **Permission profiles**: Locally configured client profiles limit visible and indexable sources and directories.
@@ -93,17 +93,36 @@ rag_qdrant --status [--json]
 rag_qdrant --list-sources [--json]
 ```
 
+Source listing scans Qdrant payloads in pages without fetching vectors or text.
+File counts are unique `file_path` values within each source; fragment counts
+are actual points. Sources absent from Qdrant are absent from the list, even if
+the JSON cache still contains them. The latest indexing timestamp comes from
+stored points; older points without that metadata report `N/A`. Database errors
+are reported instead of returning cache statistics.
+
 ### 3. Indexing a directory
 
 ```powershell
-rag_qdrant .\docs --source project-a --index-json ..\rag_index.json
+$RepoRoot = (Get-Location).Path
+rag_qdrant (Join-Path $RepoRoot 'docs') --repo-root $RepoRoot --source project-a --index-json <shared-index-json>
 ```
 
-- Scans Markdown files under the selected directory, including paths named `Private`; built-in system and tool directories are skipped. Select the indexing root and source deliberately.
+- Requires two absolute paths: the repository root (`--repo-root`) and the directory to scan (`PATH`). The scan directory must be inside the repository; no Git lookup or current-directory inference selects the root.
+- Scans Markdown files under the selected directory, including paths named `Private`; built-in system and tool directories are skipped. Select the scan directory and source deliberately.
+- Uses `(source, repository-relative file path)` as document identity in both the JSON cache and Qdrant. The `file_path`, `relative_path`, and local image paths in new results are relative to the repository, with `/` separators. Resolve them against the consuming checkout when opening a document.
+- Local referenced images must also be inside the repository root.
+- Worktrees sharing a source share one document version. Identical copies are skipped; changed copies replace that document. Use a distinct source for each independent repository or separately searchable branch.
 - Splits new and changed files into chunks, embeds them, and writes vectors to Qdrant.
-- Skips unchanged files without embedding them again.
-- Removes deleted files from Qdrant and the JSON state file.
+- Skips unchanged files only after finding at least one point for the same source and repository-relative path. If none exists, it indexes the document again despite the matching hash. This checks presence, not completeness; one surviving fragment is sufficient. Documents previously indexed with zero fragments are skipped when unchanged.
+- Removes all old fragments of changed or empty documents. Removes missing documents only within the selected repository-relative scan directory and source, preserving other directories and sources.
+- Records a successful hash only after writes complete. Failed replacements remain tracked without a valid hash for retry or deletion; replacement is not transactional and a failed run may leave partial results until retried.
 - Streams the indexing plan and live progress over SSE from the service.
+
+Existing absolute-path index state is incompatible with repository-relative writes.
+Indexing rejects such a source without changing it; search remains available.
+Deploying this format requires a separately planned rebuild of the existing
+collection and matching state. Do not discard or rewrite live data implicitly.
+Restart the persistent service after updating its code before using the new CLI.
 
 ### 4. Managing the background service
 
@@ -126,7 +145,7 @@ All endpoints except `/v1/health` and `/v1/ready` require an `Authorization: Bea
 | `GET` | `/v1/status` | Qdrant and collection statistics |
 | `GET` | `/v1/sources` | Sources, file counts, and chunk counts |
 | `POST` | `/v1/search` | JSON: `{"query": "...", "source": "...", "limit": 5}` |
-| `POST` | `/v1/index` | JSON: `{"path": "...", "source": "...", "stream": false/true}` |
+| `POST` | `/v1/index` | JSON: `{"path": "<absolute-scan-directory>", "repo_root": "<absolute-repository-root>", "source": "...", "index_json": "<service-index-json>", "stream": false/true}` |
 | `POST` | `/v1/service/stop` | Graceful shutdown (requires the admin profile) |
 
 ---
@@ -138,8 +157,8 @@ The service includes an MCP server using Streamable HTTP / SSE.
 ### Available tools:
 - `search(query, sources=None, limit=5)`: Semantic search within the token profile's permissions.
 - `status()`: Read-only collection status.
-- `list_sources()`: Source statistics from the cache.
-- `index(path, source)`: Incremental indexing (only for tokens with write permission).
+- `list_sources()`: Actual source, unique file, and point counts from Qdrant.
+- `index(path, repo_root, source)`: Incremental indexing with an absolute scan directory and repository root (only for tokens with write permission).
 
 ### MCP client configuration (for example, Antigravity IDE, Claude Desktop, Cursor):
 
@@ -180,3 +199,14 @@ rag-qdrant/
     ├── test_indexing_contract.py  # CLI and cache contract tests
     └── test_service.py            # REST API, security, and MCP tests
 ```
+
+## Compose operation
+
+Follow the [shared Compose configuration](../README.md#compose-managed-rag-service)
+to provide the approved host roots, preserved index state and runtime credentials.
+When `RAG_SERVICE_MODE=compose` is configured, the same read, indexing and MCP
+clients use the Compose service. A search requires the running service.
+Use `rag_qdrant service mode` to read the configured lifecycle owner.
+The host indexing flags name the existing canonical path and source repository.
+The server applies the configured source mount and retains repository-relative
+document paths in the index.

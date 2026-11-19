@@ -11,7 +11,7 @@ class MarkdownChunker:
         self.max_chunk_chars = max_chunk_chars
         self.min_chunk_chars = min_chunk_chars
 
-    def extract_images(self, text: str, file_dir: Path) -> List[str]:
+    def extract_images(self, text: str, file_dir: Path, root_dir: Path) -> List[str]:
         """Extract and resolve image paths referenced in Markdown or Obsidian syntax."""
         image_paths = []
         
@@ -23,7 +23,7 @@ class MarkdownChunker:
                 continue
             resolved = (file_dir / path_str).resolve()
             if resolved.is_file():
-                image_paths.append(str(resolved))
+                image_paths.append(resolved.relative_to(root_dir).as_posix())
 
         # Obsidian syntax: ![[image.png]]
         for img_name, _ in IMAGE_WIKI_PATTERN.findall(text):
@@ -37,25 +37,21 @@ class MarkdownChunker:
             ]
             for cand in candidates:
                 if cand.is_file():
-                    image_paths.append(str(cand.resolve()))
+                    image_paths.append(cand.resolve().relative_to(root_dir).as_posix())
                     break
                     
         return list(set(image_paths))
 
     def chunk_markdown(self, file_path: Path, root_dir: Path, source: str) -> List[Dict[str, Any]]:
         """Splits markdown file into hierarchical chunks with metadata."""
-        try:
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                content = f.read()
-        except Exception as e:
-            print(f"[Warning] Failed to read {file_path}: {e}")
-            return []
+        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+            content = f.read()
 
         if not content.strip():
             return []
 
         file_dir = file_path.parent
-        rel_path = file_path.relative_to(root_dir).as_posix()
+        rel_path = file_path.resolve().relative_to(root_dir).as_posix()
 
         # Split by markdown headers
         lines = content.splitlines(keepends=True)
@@ -125,7 +121,7 @@ class MarkdownChunker:
             cleaned = re.sub(r'\[\[.*?\]\]', '', cleaned)
             substantive_body = cleaned.strip()
 
-            has_image = bool(self.extract_images(sec_text, file_dir))
+            has_image = bool(self.extract_images(sec_text, file_dir, root_dir))
             has_code = "```" in sec_text
 
             if len(substantive_body) < 140 and not has_image and not has_code:
@@ -152,10 +148,10 @@ class MarkdownChunker:
 
             # If section text is within max size, keep it as single chunk
             if len(sec_text) <= self.max_chunk_chars:
-                images = self.extract_images(sec_text, file_dir)
+                images = self.extract_images(sec_text, file_dir, root_dir)
                 chunks.append({
                     "chunk_id": f"{rel_path}#{chunk_idx}",
-                    "file_path": str(file_path.resolve()),
+                    "file_path": rel_path,
                     "relative_path": rel_path,
                     "source": source,
                     "header": header,
@@ -173,10 +169,10 @@ class MarkdownChunker:
                 for para in paragraphs:
                     if sub_len + len(para) > self.max_chunk_chars and sub_buffer:
                         combined = "\n\n".join(sub_buffer).strip()
-                        images = self.extract_images(combined, file_dir)
+                        images = self.extract_images(combined, file_dir, root_dir)
                         chunks.append({
                             "chunk_id": f"{rel_path}#{chunk_idx}",
-                            "file_path": str(file_path.resolve()),
+                            "file_path": rel_path,
                             "relative_path": rel_path,
                             "source": source,
                             "header": header,
@@ -197,13 +193,13 @@ class MarkdownChunker:
                     if len(combined) < 140 and chunks and chunks[-1]["relative_path"] == rel_path and chunks[-1]["header"] == header:
                         if len(chunks[-1]["content"]) + len(combined) <= int(self.max_chunk_chars * 1.25):
                             chunks[-1]["content"] += "\n\n" + combined
-                            chunks[-1]["images"] = list(set(chunks[-1]["images"] + self.extract_images(combined, file_dir)))
+                            chunks[-1]["images"] = list(set(chunks[-1]["images"] + self.extract_images(combined, file_dir, root_dir)))
                             continue
 
-                    images = self.extract_images(combined, file_dir)
+                    images = self.extract_images(combined, file_dir, root_dir)
                     chunks.append({
                         "chunk_id": f"{rel_path}#{chunk_idx}",
-                        "file_path": str(file_path.resolve()),
+                        "file_path": rel_path,
                         "relative_path": rel_path,
                         "source": source,
                         "header": header,

@@ -7,7 +7,8 @@ from typing import Optional
 def create_parser() -> argparse.ArgumentParser:
     """Build the supported rag_qdrant command-line interface."""
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("path", nargs="?", default=None, help="Directory path to index")
+    parser.add_argument("path", nargs="?", default=None, help="Absolute directory path to index")
+    parser.add_argument("--repo-root", default=None, help="Required for indexing: absolute repository root")
     parser.add_argument("-s", "--source", default=None, help="Source tag (e.g. 'project-a', 'engineering-notes')")
     parser.add_argument(
         "--index-json",
@@ -38,4 +39,6 @@ def validate_indexing_arguments(args: argparse.Namespace) -> Optional[str]:
         return "The --source (-s) option is required."
     if not args.index_json:
         return "The --index-json option is required and must name the JSON index file."
+    if not args.repo_root:
+        return "The --repo-root option is required and must name the repository root."
     return None

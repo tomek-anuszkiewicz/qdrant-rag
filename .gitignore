@@ -2,6 +2,7 @@
 qdrant_storage/
 *_rag_cache.json
 rag_index.json
+rag-state/
 
 # Local configuration, secrets, and service process state.
 .env

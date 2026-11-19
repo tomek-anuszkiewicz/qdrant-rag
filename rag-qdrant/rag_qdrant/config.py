@@ -36,6 +36,7 @@ COLLECTION_NAME = os.environ.get("QDRANT_COLLECTION", "projects_docs")
 EMBEDDING_PROVIDER = "fastembed"
 EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "BAAI/bge-base-en-v1.5")
 EMBEDDING_DIM = int(os.environ.get("EMBEDDING_DIM", "768"))
+EMBEDDING_CACHE = os.environ.get("RAG_EMBEDDING_CACHE")
 
 # Concurrency & Parallelism settings (calculated from hardware)
 NUM_WORKERS = os.cpu_count() or 4
@@ -53,6 +54,8 @@ CACHE_FLUSH_INTERVAL_FILES = 10
 CACHE_FLUSH_INTERVAL_CHUNKS = 250
 
 # Service settings
+SERVICE_MODE = os.environ.get("RAG_SERVICE_MODE", "host")
+SERVICE_IN_CONTAINER = os.environ.get("RAG_SERVICE_IN_CONTAINER") == "1"
 SERVICE_HOST = os.environ.get("RAG_SERVICE_HOST", "127.0.0.1")
 SERVICE_PORT = int(os.environ.get("RAG_SERVICE_PORT", "6335"))
 SERVICE_URL = f"http://{SERVICE_HOST}:{SERVICE_PORT}"

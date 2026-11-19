@@ -6,14 +6,14 @@ import os
 import threading
 import uuid
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
 
-from .cache import new_cache, normalize_cache
+from .cache import new_cache, normalize_cache, validate_source_paths
 from .chunker import MarkdownChunker
 from .config import (
     CACHE_FLUSH_INTERVAL_CHUNKS,
@@ -22,6 +22,7 @@ from .config import (
     COLLECTION_NAME,
     CPU_EMBEDDING_BATCH_SIZE,
     DEFAULT_EMBEDDING_BATCH_SIZE,
+    EMBEDDING_CACHE,
     EMBEDDING_DIM,
     EMBEDDING_MODEL,
     GPU_EMBEDDING_BATCH_SIZE,
@@ -33,6 +34,7 @@ from .config import (
     UPSERT_BATCH_SIZE,
 )
 from .discovery import discover_markdown_files
+from .paths import resolve_index_paths
 from .security import (
     ClientProfile,
     validate_index_authorization,
@@ -143,6 +145,7 @@ class RagEngine:
                 from fastembed import TextEmbedding
                 model = TextEmbedding(
                     model_name=EMBEDDING_MODEL,
+                    cache_dir=EMBEDDING_CACHE,
                     providers=["CUDAExecutionProvider", "CPUExecutionProvider"]
                 )
                 # Verify forward pass on tiny probe
@@ -167,6 +170,7 @@ class RagEngine:
             from fastembed import TextEmbedding
             self.fastembed_model = TextEmbedding(
                 model_name=EMBEDDING_MODEL,
+                cache_dir=EMBEDDING_CACHE,
                 threads=NUM_WORKERS,
                 providers=["CPUExecutionProvider"]
             )
@@ -251,77 +255,83 @@ class RagEngine:
         ]
         return embeddings
 
-    def delete_file_points(self, file_path_str: str):
+    @staticmethod
+    def _document_filter(source_name: str, file_path_str: str) -> models.Filter:
+        return models.Filter(must=[
+            models.FieldCondition(key="source", match=models.MatchValue(value=source_name)),
+            models.FieldCondition(key="file_path", match=models.MatchValue(value=file_path_str)),
+        ])
+
+    def delete_file_points(self, source_name: str, file_path_str: str):
         self.client.delete(
             collection_name=COLLECTION_NAME,
             points_selector=models.FilterSelector(
-                filter=models.Filter(
-                    must=[
-                        models.FieldCondition(
-                            key="file_path",
-                            match=models.MatchValue(value=file_path_str)
-                        )
-                    ]
-                )
-            )
+                filter=self._document_filter(source_name, file_path_str)
+            ),
         )
 
+    def has_file_points(self, source_name: str, file_path_str: str) -> bool:
+        """Check for any fragment of a document without checking completeness."""
+        points, _ = self.client.scroll(
+            collection_name=COLLECTION_NAME,
+            scroll_filter=self._document_filter(source_name, file_path_str),
+            limit=1,
+            with_payload=False,
+            with_vectors=False,
+        )
+        return bool(points)
+
     def get_sources_stats(self, profile: Optional[ClientProfile] = None) -> List[Dict[str, Any]]:
-        """Returns statistics of indexed sources, respecting client profile restrictions."""
-        # Reload cache if file was modified externally
-        self.cache, cache_requires_flush = self._load_cache()
-        self.dirty_cache = self.dirty_cache or cache_requires_flush
-        sources = self.cache.get("sources", {})
-        result = []
-        for name, files in sources.items():
-            if profile and "*" not in profile.allowed_search_sources:
-                if name.lower() not in [a.lower() for a in profile.allowed_search_sources]:
+        """Count actual points and unique files using a paginated payload scan."""
+        source_filter = None
+        if profile and "*" not in profile.allowed_search_sources:
+            allowed_sources = [source.lower() for source in profile.allowed_search_sources]
+            if not allowed_sources:
+                return []
+            source_filter = models.Filter(must=[
+                models.FieldCondition(key="source", match=models.MatchAny(any=allowed_sources))
+            ])
+
+        collections = [collection.name for collection in self.client.get_collections().collections]
+        if COLLECTION_NAME not in collections:
+            return []
+
+        sources = {}
+        offset = None
+        while True:
+            points, offset = self.client.scroll(
+                collection_name=COLLECTION_NAME,
+                scroll_filter=source_filter,
+                offset=offset,
+                limit=256,
+                with_payload=["source", "file_path", "last_indexed"],
+                with_vectors=False,
+            )
+            for point in points:
+                payload = point.payload or {}
+                source = payload.get("source")
+                if not isinstance(source, str) or not source:
                     continue
-            total_files = len(files)
-            total_chunks = sum(f.get("chunks", 0) for f in files.values())
-            timestamps = [f.get("last_indexed", "") for f in files.values() if f.get("last_indexed")]
-            last_updated = max(timestamps) if timestamps else "N/A"
-            result.append({
-                "source": name,
-                "files_count": total_files,
-                "chunks_count": total_chunks,
-                "last_updated": last_updated
-            })
-        return result
+                stats = sources.setdefault(source, {"files": set(), "chunks": 0, "last_updated": ""})
+                stats["chunks"] += 1
+                path = payload.get("file_path")
+                if isinstance(path, str) and path:
+                    stats["files"].add(path)
+                timestamp = payload.get("last_indexed")
+                if isinstance(timestamp, str):
+                    stats["last_updated"] = max(stats["last_updated"], timestamp)
+            if offset is None:
+                break
 
-    def get_qdrant_sources_stats(self) -> Dict[str, Any]:
-        """Queries Qdrant live database points count."""
-        try:
-            collections = [c.name for c in self.client.get_collections().collections]
-            if COLLECTION_NAME not in collections:
-                return {"total_points": 0, "total_files": 0, "sources": {}}
-            info = self.client.get_collection(COLLECTION_NAME)
-            total_points = info.points_count
-        except Exception:
-            total_points = 0
-
-        sources = sorted(self.cache.get("sources", {}).keys())
-        result = {"total_points": total_points, "total_files": 0, "sources": {}}
-        total_cached_files = 0
-        for s in sources:
-            try:
-                cnt = self.client.count(
-                    collection_name=COLLECTION_NAME,
-                    count_filter=models.Filter(
-                        must=[models.FieldCondition(key="source", match=models.MatchValue(value=s))]
-                    ),
-                    exact=True
-                ).count
-            except Exception:
-                cnt = 0
-            cached_files = len(self.cache.get("sources", {}).get(s, {}))
-            total_cached_files += cached_files
-            result["sources"][s] = {
-                "vectors": cnt,
-                "cached_files": cached_files
+        return [
+            {
+                "source": source,
+                "files_count": len(stats["files"]),
+                "chunks_count": stats["chunks"],
+                "last_updated": stats["last_updated"] or "N/A",
             }
-        result["total_files"] = total_cached_files
-        return result
+            for source, stats in sorted(sources.items())
+        ]
 
     def get_status_payload(self, profile: Optional[ClientProfile] = None) -> Dict[str, Any]:
         """Purely read-only status inspection without mutating collections or files."""
@@ -419,6 +429,7 @@ class RagEngine:
     def index_directory(
         self,
         directory: Path,
+        repo_root: Path,
         source_name: str,
         profile: Optional[ClientProfile] = None,
         progress_cb: Optional[Callable[..., Any]] = None,
@@ -429,21 +440,23 @@ class RagEngine:
             raise ConcurrencyError("An indexing operation is already in progress.")
 
         try:
+            repo_root, dir_path = resolve_index_paths(repo_root, directory)
             if profile:
-                allowed, err = validate_index_authorization(directory, source_name, profile)
+                allowed, err = validate_index_authorization(dir_path, source_name, profile)
                 if not allowed:
                     raise PermissionError(err)
 
-            self.ensure_collection()
-            dir_path = directory.resolve()
             source_name = source_name.strip().lower()
 
             # Ensure latest cache state
             self.cache, _ = self._load_cache()
             source_cache = self.cache.setdefault("sources", {}).setdefault(source_name, {})
+            validate_source_paths(source_cache)
+            self.ensure_collection()
 
             md_files = discover_markdown_files(dir_path)
-            active_paths = {str(p.resolve()) for p in md_files}
+            active_paths = {p.resolve().relative_to(repo_root).as_posix() for p in md_files}
+            scan_path = PurePosixPath(dir_path.relative_to(repo_root).as_posix())
 
             stats = {
                 "scanned": len(md_files),
@@ -457,14 +470,10 @@ class RagEngine:
             # 1. Clean up deleted files under dir_path
             cached_paths = list(source_cache.keys())
             for old_path in cached_paths:
-                old_p = Path(old_path)
-                try:
-                    is_under_dir = old_p.is_relative_to(dir_path)
-                except (ValueError, AttributeError):
-                    is_under_dir = str(old_p).startswith(str(dir_path))
+                is_under_dir = PurePosixPath(old_path).is_relative_to(scan_path)
 
                 if is_under_dir and old_path not in active_paths:
-                    self.delete_file_points(old_path)
+                    self.delete_file_points(source_name, old_path)
                     del source_cache[old_path]
                     stats["deleted"] += 1
 
@@ -474,11 +483,13 @@ class RagEngine:
 
             # 2. Check hashes
             def _check_file(file_p: Path):
-                p_str = str(file_p.resolve())
+                p_str = file_p.resolve().relative_to(repo_root).as_posix()
                 h = self._file_hash(file_p)
                 size = file_p.stat().st_size
                 cached_entry = source_cache.get(p_str)
                 needs_idx = (cached_entry is None) or (cached_entry.get("hash") != h)
+                if not needs_idx and cached_entry.get("chunks") != 0:
+                    needs_idx = not self.has_file_points(source_name, p_str)
                 is_upd = cached_entry is not None and needs_idx
                 return file_p, p_str, h, needs_idx, is_upd, size
 
@@ -532,7 +543,7 @@ class RagEngine:
 
             def _chunk_worker(item):
                 file_p, p_str, h, is_upd, size = item
-                chunks = self.chunker.chunk_markdown(file_p, dir_path, source_name)
+                chunks = self.chunker.chunk_markdown(file_p, repo_root, source_name)
                 return file_p, p_str, h, is_upd, size, chunks
 
             processed_bytes = 0
@@ -565,24 +576,27 @@ class RagEngine:
             file_meta: Dict[str, tuple] = {}
 
             all_chunk_items = []
+            completed_cache_entries = {}
+            # Invalidate hashes before replacement so failed writes can be retried.
+            for _, p_str, _, _, _ in chunked_results:
+                source_cache.setdefault(p_str, {})["hash"] = None
+            self._save_cache(force=True)
             for file_p, p_str, h, is_upd, chunks in chunked_results:
-                file_meta[p_str] = (file_p, h, is_upd)
+                indexed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                file_meta[p_str] = (file_p, h, is_upd, indexed_at)
+                self.delete_file_points(source_name, p_str)
                 if not chunks:
-                    source_cache[p_str] = {
+                    completed_cache_entries[p_str] = {
                         "hash": h,
                         "chunks": 0,
-                        "last_indexed": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        "last_indexed": indexed_at
                     }
-                    self._save_cache()
                     completed_files += 1
-                    stats["skipped"] += 1
+                    stats["updated" if is_upd else "indexed"] += 1
                     if progress_cb:
                         count_tag = f"({completed_files:>{f_digits}}/{total_files_to_index})"
-                        progress_cb(completed_chunks, total_chunks_to_index, file_p.name, "skipped", False, count_tag)
+                        progress_cb(completed_chunks, total_chunks_to_index, file_p.name, "cleared", False, count_tag)
                     continue
-
-                if is_upd:
-                    self.delete_file_points(p_str)
 
                 file_chunk_counts[p_str] = len(chunks)
                 file_points_accum[p_str] = 0
@@ -598,7 +612,8 @@ class RagEngine:
                         "content": chunk["content"],
                         "full_context": full_embed_text,
                         "images": chunk["images"],
-                        "chunk_id": chunk["chunk_id"]
+                        "chunk_id": chunk["chunk_id"],
+                        "last_indexed": indexed_at,
                     }
                     all_chunk_items.append((p_str, point_id, full_embed_text, payload))
 
@@ -632,13 +647,12 @@ class RagEngine:
                         chunks_since_flush += 1
 
                         if file_points_accum[p_str] == file_chunk_counts[p_str]:
-                            file_p, h, is_upd = file_meta[p_str]
-                            source_cache[p_str] = {
+                            file_p, h, is_upd, indexed_at = file_meta[p_str]
+                            completed_cache_entries[p_str] = {
                                 "hash": h,
                                 "chunks": file_chunk_counts[p_str],
-                                "last_indexed": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                "last_indexed": indexed_at
                             }
-                            self._save_cache()
                             completed_files += 1
                             files_completed_since_flush += 1
                             stats["total_points"] += file_chunk_counts[p_str]
@@ -667,13 +681,11 @@ class RagEngine:
                         chunks_since_flush = 0
 
                 _flush_pending_points()
+                source_cache.update(completed_cache_entries)
+                self._save_cache()
                 self.flush_cache()
 
             finally:
-                try:
-                    _flush_pending_points()
-                except Exception:
-                    pass
                 self.flush_cache()
 
             return stats

@@ -18,11 +18,13 @@ if sys.platform == "win32":
 
 from .arguments import create_parser, create_search_parser, validate_indexing_arguments
 from .client import RagServiceClient, ServiceError, ServiceUnavailableError
+from .paths import resolve_index_paths
 from .config import (
     COLLECTION_NAME,
     NUM_WORKERS,
     QDRANT_URL,
     SERVICE_HOST,
+    SERVICE_MODE,
     SERVICE_PORT,
     SERVICE_URL,
 )
@@ -38,11 +40,11 @@ PURPOSE
 
 REQUIREMENTS
   - Qdrant must be running at http://127.0.0.1:6333.
-  - The service starts automatically on demand for the first command.
+  - A standalone service can start on demand. In Compose mode, start it explicitly.
   - --index-json is required only for indexing; reads use service configuration.
 
 USAGE
-  rag_qdrant PATH --source NAME --index-json FILE [OPTIONS]
+  rag_qdrant PATH --repo-root ROOT --source NAME --index-json FILE [OPTIONS]
   rag_qdrant --status [--json]
   rag_qdrant --list-sources [--json]
   rag_qdrant search QUERY [--source TAGS] [--limit N] --json
@@ -51,10 +53,12 @@ SERVICE MANAGEMENT
   rag_qdrant service start    Start the background service
   rag_qdrant service stop     Stop the running service
   rag_qdrant service status   Check background service status
+  rag_qdrant service mode     Print the configured lifecycle owner
 
 INDEXING
-  PATH                    Required documentation root directory.
-  -s, --source NAME      Required source tag, such as project-a. Lowercased.
+  PATH                    Required absolute directory to scan inside ROOT.
+  --repo-root ROOT         Required absolute repository root for document paths.
+  -s, --source NAME        Required source tag, such as project-a. Lowercased.
   --index-json FILE       Required JSON index state file.
 
 SEARCH
@@ -110,7 +114,7 @@ def show_sources_table(sources: List[Dict[str, Any]]):
         table.add_column("Source Tag", style="cyan", no_wrap=True)
         table.add_column("Indexed Files", justify="right", style="magenta")
         table.add_column("Chunks / Vectors", justify="right", style="green")
-        table.add_column("Last Updated", style="dim")
+        table.add_column("Last Indexed", style="dim")
 
         for s in sources:
             table.add_row(
@@ -125,7 +129,7 @@ def show_sources_table(sources: List[Dict[str, Any]]):
             print("No sources indexed yet.")
             return
         print("-" * 60)
-        print(f"{'Source Tag':<15} {'Files':<10} {'Vectors':<10} {'Last Updated'}")
+        print(f"{'Source Tag':<15} {'Files':<10} {'Vectors':<10} {'Last Indexed'}")
         print("-" * 60)
         for s in sources:
             print(f"{s['source']:<15} {s['files_count']:<10} {s['chunks_count']:<10} {s['last_updated']}")
@@ -178,6 +182,9 @@ def get_client(json_mode: bool = False) -> RagServiceClient:
 def handle_service_command(args: List[str]) -> int:
     """Manage background service explicitly."""
     subcmd = args[0] if args else "status"
+    if subcmd == "mode":
+        print(SERVICE_MODE)
+        return 0
     client = RagServiceClient()
 
     if subcmd == "start":
@@ -186,7 +193,7 @@ def handle_service_command(args: List[str]) -> int:
             return 0
         print("Starting rag_qdrant service in background...")
         try:
-            client.ensure_service_running(notify_cb=print)
+            client.ensure_service_running(notify_cb=print, explicit=True)
             print(f"Service started successfully on {SERVICE_URL}.")
             return 0
         except Exception as e:
@@ -224,7 +231,7 @@ def handle_service_command(args: List[str]) -> int:
             return 0
 
     else:
-        print(f"Unknown service command: '{subcmd}'. Use 'start', 'stop', or 'status'.")
+        print(f"Unknown service command: '{subcmd}'. Use 'start', 'stop', 'status', or 'mode'.")
         return 1
 
 
@@ -310,6 +317,25 @@ def main() -> int:
         print_help()
         return 1
 
+    if not (args.list_sources or args.status):
+        if not target_path_str:
+            print_help()
+            return 0
+
+        indexing_error = validate_indexing_arguments(args)
+        if indexing_error:
+            print(
+                f"\n[Error] {indexing_error} "
+                "Example: rag_qdrant <ABSOLUTE_PATH> --repo-root <ABSOLUTE_ROOT> "
+                "--source project-a --index-json <INDEX_JSON>\n"
+            )
+            return 1
+
+        try:
+            repo_root, target_dir = resolve_index_paths(Path(args.repo_root), Path(target_path_str))
+        except ValueError as error:
+            print(f"[Error] {error}")
+            return 1
     client = get_client(json_mode=args.json)
 
     if args.list_sources:
@@ -345,23 +371,6 @@ def main() -> int:
             show_status(status_payload, sources)
         return 0
 
-    if not target_path_str:
-        print_help()
-        return 0
-
-    target_dir = Path(target_path_str).resolve()
-    if not target_dir.is_dir():
-        print(f"[Error] Target path '{target_path_str}' does not exist or is not a directory.")
-        return 1
-
-    indexing_error = validate_indexing_arguments(args)
-    if indexing_error:
-        print(
-            f"\n[Error] {indexing_error} "
-            "Example: rag_qdrant <PATH> --source project-a --index-json D:\\rag-index.json\n"
-        )
-        return 1
-
     source_name = args.source.strip().lower()
 
     try:
@@ -370,6 +379,7 @@ def main() -> int:
         from rich.markup import escape
         console = Console()
         console.print(f"[bold cyan]─── RAG Indexing Configuration ──────────────────────────[/bold cyan]")
+        console.print(f"  Repository root: {repo_root}")
         console.print(f"  • Target Directory:       [bold]{target_dir}[/bold]")
         console.print(f"  • Source Tag:             [bold green]{source_name}[/bold green]")
         console.print(f"  • Qdrant URL:             {QDRANT_URL}")
@@ -395,6 +405,7 @@ def main() -> int:
 
             for event in client.index_directory_stream(
                 directory=target_dir,
+                repo_root=repo_root,
                 source=source_name,
                 index_json=index_json_str,
             ):
