@@ -1,0 +1,11 @@
+services:
+  cpu:
+    image: "${COMPOSE_PROJECT_NAME}-rag"
+    build:
+      target: cpu
+
+  cuda:
+    image: "${COMPOSE_PROJECT_NAME}-rag-cuda"
+    build:
+      target: cuda
+    gpus: all

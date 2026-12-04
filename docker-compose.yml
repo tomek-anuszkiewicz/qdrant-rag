@@ -18,8 +18,10 @@ services:
           memory: 2G
 
   rag:
+    extends:
+      file: rag-qdrant/compose.acceleration.yml
+      service: ${RAG_ACCELERATOR:-cpu}
     container_name: "${RAG_CONTAINER_NAME:-rag-qdrant}"
-    image: "${COMPOSE_PROJECT_NAME}-rag"
     profiles: [rag]
     build:
       context: .

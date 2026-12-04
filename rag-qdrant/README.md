@@ -202,6 +202,8 @@ rag-qdrant/
 
 ## Compose operation
 
+For the optional CUDA image, see [Compose-managed RAG service](../README.md#compose-managed-rag-service).
+
 Follow the [shared Compose configuration](../README.md#compose-managed-rag-service)
 to provide the approved host roots, preserved index state and runtime credentials.
 When `RAG_SERVICE_MODE=compose` is configured, the same read, indexing and MCP

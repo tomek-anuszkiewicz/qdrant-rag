@@ -127,6 +127,14 @@ report an offline service rather than launching a competing host process.
 connecting or starting a process. Keep the database
 volume and old state available during the switch. Indexing remains an explicit job.
 
+For NVIDIA GPU acceleration, set `RAG_ACCELERATOR=cuda` in the Compose
+project's local `.env` and rebuild the RAG service with the command above.
+Docker must have access to the NVIDIA GPU. Compose builds a separate CUDA
+image with FastEmbed and the CUDA-enabled ONNX Runtime. The default
+`RAG_ACCELERATOR=cpu` selects the CPU image.
+Check `/v1/ready` after startup. A `provider` value of `CUDA` confirms
+the service initialized the model on the GPU.
+
 ## 5. Managing the RAG service
 
 Standalone mode starts on demand. In Compose mode, start the service explicitly and use the same status and stop commands:
